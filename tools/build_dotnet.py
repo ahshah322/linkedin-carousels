@@ -9,7 +9,7 @@ T = lambda n: open(f"{ROOT}/template/{n}.dc.html").read()
 E = html.escape
 
 KW = {"public", "private", "class", "interface", "abstract", "override", "static", "readonly", "const", "void",
-      "int", "string", "decimal", "double", "var", "new", "async", "await", "get", "set", "return", "bool", "using"}
+      "int", "string", "decimal", "double", "var", "new", "async", "await", "get", "set", "return", "bool", "using", "sealed", "virtual", "foreach", "in"}
 PURPLE, NAME, STR, COM = "#A894FF", "#E4DEFF", "#FFC8A6", "#B9B5D2"
 
 
@@ -203,6 +203,46 @@ SPECS["const-vs-readonly"] = spec(
           ("Best for", "True constants", "Startup values")],
     rule="const for values that never change. readonly for everything else.",
     cta_a="const", cta_b="readonly", cta_sub="Ever been bitten by a const that should be readonly? Tell me.")
+
+SPECS["static-class-vs-singleton"] = spec(
+    words=("Static Class", "Singleton"), tag="One copy either way. Only one can be injected.",
+    agenda=[x.format("What each one really is") for x in AGENDA], pills=("STATIC", "SINGLETON"),
+    a=dict(h1="Static Class", pill="STATIC", sub="No instance · members live on the type",
+           code='public static class TaxCalc\n{\n    public static decimal Rate = 0.17m;\n    public static decimal Apply(decimal x)\n        => x * (1 + Rate);\n}\n\nvar total = TaxCalc.Apply(100m);',
+           how=["No instance, members live on the type", "Cannot implement an interface", "Static ctor runs once, on first use"],
+           use="Pure helpers and extension methods that hold no state.",
+           watch="Static mutable state is shared by every thread and every test."),
+    b=dict(h1="Singleton", pill="SINGLETON", sub="One object · created once, then shared",
+           code='public interface IClock\n{\n    DateTime Now { get; }\n}\n\npublic sealed class SystemClock : IClock\n{\n    public DateTime Now => DateTime.UtcNow;\n}\n\nservices.AddSingleton<IClock, SystemClock>();',
+           how=["A real object with one shared instance", "Implements interfaces, can be injected", "Lifetime owned by the DI container"],
+           use="Shared services like caches, clocks and config readers.",
+           watch="It must be thread-safe, and never capture a scoped service."),
+    rows=[("Instance", "None", "One object"), ("Interface", "Not allowed", "Allowed"),
+          ("Inject", "Not possible", "Yes, via DI"), ("Testing", "Hard to mock", "Easy to fake"),
+          ("Init", "On first access", "Lazy<T> or DI"), ("State", "Global, shared", "Owned by object"),
+          ("Best for", "Pure helpers", "Shared services")],
+    rule="Stateless helper? Static class. State or dependencies? A singleton registered in DI.",
+    cta_a="Static Class", cta_b="Singleton", cta_sub="Where do you draw the line? Tell me in the comments.")
+
+SPECS["inheritance-vs-composition"] = spec(
+    words=("Inheritance", "Composition"), tag="Is-a or has-a? Senior code leans one way.",
+    agenda=[x.format("How each one reuses code") for x in AGENDA], pills=("IS-A", "HAS-A"),
+    a=dict(h1="Inheritance", pill="IS-A", sub="Reuse by extending a base class",
+           code='public class Notifier\n{\n    public virtual void Send(string m) { }\n}\n\npublic class SmsNotifier : Notifier\n{\n    public override void Send(string m) { }\n}\n// Sms + Email + Slack = class explosion',
+           how=["Child reuses and overrides base logic", "Relationship fixed at compile time", "Only one base class in C#"],
+           use="True is-a hierarchies with a stable base behaviour.",
+           watch="Base changes ripple into every child: the fragile base class."),
+    b=dict(h1="Composition", pill="HAS-A", sub="Reuse by holding other objects",
+           code='public class AlertService\n{\n    private readonly IChannel[] _channels;\n    public AlertService(IChannel[] channels)\n        => _channels = channels;\n    public void Send(string m)\n    {\n        foreach (var c in _channels) c.Send(m);\n    }\n}',
+           how=["Holds parts behind interfaces", "Behaviour swapped at runtime via DI", "Mix many behaviours, no deep trees"],
+           use="Services, strategies and decorators that change over time.",
+           watch="Too many tiny parts hides the flow. Compose with purpose."),
+    rows=[("Relation", "Is-a", "Has-a"), ("Coupling", "Tight to the base", "Loose, via interfaces"),
+          ("Change", "Compile time", "Runtime, via DI"), ("Reuse", "One base class", "Many components"),
+          ("Testing", "Base comes along", "Mock each part"), ("Risk", "Fragile base class", "More wiring"),
+          ("Best for", "Stable hierarchies", "Changing behaviour")],
+    rule="Favour composition. Inherit only for a true is-a with a stable base.",
+    cta_a="Inheritance", cta_b="Composition", cta_sub="Which one does your codebase lean on? Tell me in the comments.")
 
 
 def build(slug):

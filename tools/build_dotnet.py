@@ -8,7 +8,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 T = lambda n: open(f"{ROOT}/template/{n}.dc.html").read()
 E = html.escape
 
-KW = {"public", "private", "class", "interface", "abstract", "override", "static", "readonly", "const", "void",
+KW = {"true", "false", "null", "if", "try", "finally", "this", "protected", "lock",
+      "public", "private", "class", "interface", "abstract", "override", "static", "readonly", "const", "void",
       "int", "string", "decimal", "double", "var", "new", "async", "await", "get", "set", "return", "bool", "using", "sealed", "virtual", "foreach", "in"}
 PURPLE, NAME, STR, COM = "#A894FF", "#E4DEFF", "#FFC8A6", "#B9B5D2"
 
@@ -245,6 +246,91 @@ SPECS["inheritance-vs-composition"] = spec(
     cta_a="Inheritance", cta_b="Composition", cta_sub="Which one does your codebase lean on? Tell me in the comments.")
 
 
+SPECS["dispose-vs-finalize"] = spec(
+    section="OOP & Advanced C#",
+    words=("Dispose", "Finalize"), tag="Both clean up. Only one runs when you say.",
+    agenda=[x.format("Who calls each one, and when") for x in AGENDA], pills=("DISPOSE", "FINALIZE"),
+    a=dict(h1="Dispose", pill="DISPOSE", sub="Deterministic · you decide when",
+           code='public sealed class Report : IDisposable\n{\n    private readonly FileStream _fs =\n        File.OpenWrite("r.txt");\n    public void Dispose() => _fs.Dispose();\n}\n\nusing var r = new Report();\n// Dispose runs at the end of scope',
+           how=["Called by your code or a using block", "Runs right away, on your thread", "Frees files, sockets, DB connections"],
+           use="Anything holding a file, stream, connection or other handle.",
+           watch="Forget using and the resource stays open far longer than you think."),
+    b=dict(h1="Finalize", pill="FINALIZE", sub="Non-deterministic · the GC decides when",
+           code='public class NativeBuffer\n{\n    private IntPtr _ptr =\n        Marshal.AllocHGlobal(1024);\n\n    ~NativeBuffer()  // finalizer\n    {\n        Marshal.FreeHGlobal(_ptr);\n    }\n}',
+           how=["Written as ~ClassName(), never called", "Runs later on the GC finalizer thread", "Object survives one extra GC cycle"],
+           use="A last-chance safety net for raw unmanaged memory or handles.",
+           watch="Prefer SafeHandle. If you add one, call GC.SuppressFinalize in Dispose."),
+    rows=[("Called by", "Your code or using", "The garbage collector"), ("Timing", "Deterministic", "Non-deterministic"),
+          ("Thread", "Caller's thread", "Finalizer thread"), ("Syntax", "IDisposable.Dispose()", "~ClassName()"),
+          ("Cost", "Cheap", "Extra GC cycle"), ("Cleans", "Managed and unmanaged", "Unmanaged only"),
+          ("Best for", "Everyday cleanup", "Safety net")],
+    rule="Implement IDisposable and wrap it in using. Add a finalizer only for raw unmanaged handles.",
+    cta_a="Dispose", cta_b="Finalize", cta_sub="When did you last write a finalizer? Tell me in the comments.")
+
+SPECS["ienumerable-vs-iqueryable"] = spec(
+    section="OOP & Advanced C#",
+    words=("IEnumerable", "IQueryable"), tag="Same LINQ. Very different SQL.",
+    agenda=[x.format("Where each query actually runs") for x in AGENDA], pills=("IENUMERABLE", "IQUERYABLE"),
+    a=dict(h1="IEnumerable", pill="IENUMERABLE", sub="In memory · LINQ to Objects",
+           code='IEnumerable<Order> orders = db.Orders;\n\nvar big = orders\n    .Where(o => o.Total > 1000)\n    .ToList();\n// SELECT * FROM Orders\n// filter runs in C#, in memory',
+           how=["Works on data already in memory", "Takes Func<T, bool> delegates", "Filters run in C# after loading"],
+           use="Lists, arrays and results you have already loaded.",
+           watch="On a DbSet it pulls the whole table before filtering."),
+    b=dict(h1="IQueryable", pill="IQUERYABLE", sub="At the source · translated to SQL",
+           code='IQueryable<Order> orders = db.Orders;\n\nvar big = orders\n    .Where(o => o.Total > 1000)\n    .ToList();\n// SELECT ... FROM Orders\n// WHERE Total > 1000',
+           how=["Builds an expression tree", "The provider translates it to SQL", "Only matching rows come back"],
+           use="EF Core queries with filters, sorting and paging.",
+           watch="Methods EF Core cannot translate throw at runtime."),
+    rows=[("Runs", "In memory, in C#", "At the data source"), ("Takes", "Func delegates", "Expression trees"),
+          ("Filtering", "After loading", "Inside the SQL query"), ("Data moved", "Every row", "Only matches"),
+          ("Inherits", "Base interface", "Extends IEnumerable"), ("Execution", "Deferred", "Deferred"),
+          ("Best for", "In-memory data", "Database queries")],
+    rule="Keep it IQueryable while you build the query. Call ToList() last.",
+    cta_a="IEnumerable", cta_b="IQueryable", cta_sub="Ever loaded a whole table by accident? Tell me in the comments.")
+
+SPECS["thread-vs-task"] = spec(
+    section="OOP & Advanced C#",
+    words=("Thread", "Task"), tag="One you manage. The other the pool manages.",
+    agenda=[x.format("What each one costs to run") for x in AGENDA], pills=("THREAD", "TASK"),
+    a=dict(h1="Thread", pill="THREAD", sub="OS thread · you manage it",
+           code='var t = new Thread(() =>\n{\n    Console.WriteLine("Working...");\n});\nt.Start();\nt.Join();  // block until it ends\n// no result, no await',
+           how=["A dedicated OS thread with its own stack", "About 1 MB of stack reserved each", "No result value or built-in cancel"],
+           use="Long-running dedicated work, or custom priority and apartment state.",
+           watch="One thread per request burns memory and context switches."),
+    b=dict(h1="Task", pill="TASK", sub="Unit of work · the pool runs it",
+           code='Task<int> t = Task.Run(() =>\n{\n    return 6 * 7;\n});\n\nint result = await t;  // 42\n// pooled thread, awaitable',
+           how=["Runs on the shared thread pool", "Carries a result or an exception", "Supports await, cancel and chaining"],
+           use="Almost all background and async work in modern .NET.",
+           watch="Task.Run around I/O wastes a thread. Await the async API."),
+    rows=[("Level", "Low-level OS thread", "High-level abstraction"), ("Runs on", "Its own thread", "Thread pool"),
+          ("Result", "None built-in", "Task<T>"), ("Errors", "Crash if unhandled", "Rethrown on await"),
+          ("Cancel", "Manual flags", "CancellationToken"), ("Cost", "Heavy to create", "Cheap, pooled"),
+          ("Best for", "Dedicated long work", "Everyday async work")],
+    rule="Reach for Task by default. Create a Thread only when you need full control.",
+    cta_a="Thread", cta_b="Task", cta_sub="When did you last write new Thread()? Tell me in the comments.")
+
+SPECS["task-vs-async-await"] = spec(
+    section="OOP & Advanced C#",
+    words=("Task", "async/await"), tag="One is the work. The other is how you wait.",
+    agenda=[x.format("What each one actually does") for x in AGENDA], pills=("TASK", "ASYNC/AWAIT"),
+    a=dict(h1="Task", pill="TASK", sub="The promise · work that finishes later",
+           code='Task<string> t =\n    http.GetStringAsync(url);\n\n// do other work here...\n\nstring html = t.Result;  // blocks!',
+           how=["Represents work that finishes later", "Holds the result or the exception", "Combine many with Task.WhenAll"],
+           use="Starting work and running calls together with Task.WhenAll.",
+           watch=".Result and .Wait() block the thread and can deadlock."),
+    b=dict(h1="async/await", pill="ASYNC/AWAIT", sub="The syntax · wait without blocking",
+           code='public async Task<int> GetLenAsync(\n    string url)\n{\n    string html =\n        await http.GetStringAsync(url);\n    return html.Length;\n}',
+           how=["The compiler builds a state machine", "await frees the thread while waiting", "Exceptions flow like normal code"],
+           use="Any I/O: HTTP calls, database queries, file access.",
+           watch="Avoid async void outside event handlers."),
+    rows=[("What", "A type: Task<T>", "Language keywords"), ("Role", "Represents the work", "Waits for the work"),
+          ("Blocking", ".Result blocks", "await does not block"), ("Errors", "AggregateException", "Original exception"),
+          ("Combine", "WhenAll, WhenAny", "await Task.WhenAll"), ("Needs", "Nothing extra", "An async method"),
+          ("Best for", "Running work together", "Readable async code")],
+    rule="Return a Task and await it. Never block on .Result or .Wait().",
+    cta_a="Task", cta_b="async/await", cta_sub="Have you hit a .Result deadlock? Tell me in the comments.")
+
+
 def build(slug):
     s = SPECS[slug]
     d = f"{ROOT}/build-dotnet/{slug}"
@@ -253,6 +339,8 @@ def build(slug):
              "3-concept-b": concept(T("3-concept-b"), s["b"]), "4-compare": compare(T("4-compare"), s),
              "5-cta": cta(T("5-cta"), s)}
     for n, h in pages.items():
+        if s.get("section"):
+            h = h.replace("C# FUNDAMENTALS", E(s["section"].upper()))
         open(f"{d}/{n}.dc.html", "w").write(h)
     out = f"{d}/{slug}.pdf"
     subprocess.run([sys.executable, f"{ROOT}/tools/render.py", d, out], check=True)

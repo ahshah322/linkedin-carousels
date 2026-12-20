@@ -88,7 +88,6 @@ def compare(h, s):
 
 
 def cta(h, s):
-    a, b = s["words"]
     h = re.sub(r'Class or (<span style="[^"]*">)Struct(</span>\?)',
                lambda m: f'{E(s["cta_a"])} or {m.group(1)}{E(s["cta_b"])}{m.group(2)}', h)
     h = re.sub(r'(<p style="margin:16px 0 0 0;[^>]*>)[^<]*(</p>)', lambda m: m.group(1) + E(s["cta_sub"]) + m.group(2), h, count=1)
@@ -331,13 +330,183 @@ SPECS["task-vs-async-await"] = spec(
     cta_a="Task", cta_b="async/await", cta_sub="Have you hit a .Result deadlock? Tell me in the comments.")
 
 
+SPECS["middleware-vs-filter"] = spec(
+    section="ASP.NET Core",
+    words=("Middleware", "Filter"), tag="Both wrap the request. At very different depths.",
+    agenda=[x.format("Where each one runs in the pipeline") for x in AGENDA], pills=("MIDDLEWARE", "FILTER"),
+    a=dict(h1="Middleware", pill="MIDDLEWARE", sub="Pipeline · runs for every request",
+           code='app.Use(async (ctx, next) =>\n{\n    var sw = Stopwatch.StartNew();\n    await next(ctx);\n    var ms = sw.ElapsedMilliseconds;\n    log.LogInformation("{Ms}ms", ms);\n});',
+           how=["Part of the ASP.NET Core request pipeline", "Sees HttpContext, not MVC details", "Order set by the Use calls in Program.cs"],
+           use="Work every request needs: logging, CORS, auth, error handling.",
+           watch="Order matters. UseAuthentication must come before UseAuthorization."),
+    b=dict(h1="Filter", pill="FILTER", sub="MVC · runs around controller actions",
+           code='public class ValidateModel\n    : ActionFilterAttribute\n{\n    public override void OnActionExecuting(\n        ActionExecutingContext c)\n    {\n        if (!c.ModelState.IsValid)\n            c.Result = new BadRequestResult();\n    }\n}',
+           how=["Runs inside MVC, around the action", "Sees ModelState, arguments and results", "Applied per action, controller or globally"],
+           use="Action-level work: validation, caching, auditing, result shaping.",
+           watch="Only MVC actions run them. Minimal APIs need IEndpointFilter."),
+    rows=[("Scope", "Every request", "MVC actions only"), ("Context", "HttpContext", "Action and ModelState"),
+          ("Order", "Use() calls in order", "Filter pipeline stages"), ("Applied", "Globally", "Global, controller, action"),
+          ("Sees model", "No", "Yes, bound arguments"), ("Stop early", "Skip next()", "Set context.Result"),
+          ("Best for", "Cross-cutting HTTP", "Action-specific logic")],
+    rule="Every request needs it? Middleware. Needs the action or the model? Filter.",
+    cta_a="Middleware", cta_b="Filter", cta_sub="Where do you put request validation? Tell me in the comments.")
+
+SPECS["jwt-vs-cookie-authentication"] = spec(
+    section="ASP.NET Core",
+    words=("JWT", "Cookie Auth"), tag="Who holds the proof, and who sends it?",
+    agenda=[x.format("How each one proves who you are") for x in AGENDA], pills=("JWT", "COOKIE"),
+    a=dict(h1="JWT", pill="JWT", sub="Token · the client sends it on every call",
+           code='builder.Services\n    .AddAuthentication("Bearer")\n    .AddJwtBearer(o =>\n    {\n        o.Authority = "https://login.me";\n        o.Audience = "orders-api";\n    });\n\n// Authorization: Bearer eyJhbGci...',
+           how=["Signed token that carries the claims", "Sent in the Authorization header", "Server keeps no session state"],
+           use="APIs called by SPAs, mobile apps and other services.",
+           watch="Hard to revoke before expiry. Keep tokens short and use refresh tokens."),
+    b=dict(h1="Cookie Auth", pill="COOKIE", sub="Session · the browser sends it for you",
+           code='builder.Services\n    .AddAuthentication("Cookies")\n    .AddCookie(o =>\n    {\n        o.LoginPath = "/login";\n        o.Cookie.HttpOnly = true;\n        o.ExpireTimeSpan =\n            TimeSpan.FromHours(8);\n    });',
+           how=["Encrypted auth ticket inside a cookie", "Browser attaches it to every request", "HttpOnly keeps it away from JavaScript"],
+           use="Server-rendered apps: MVC, Razor Pages, Blazor Server.",
+           watch="Needs antiforgery tokens against CSRF, and is awkward across domains."),
+    rows=[("Stored in", "Client storage", "Browser cookie"), ("Sent via", "Authorization header", "Browser, automatically"),
+          ("Server", "Stateless", "Ticket in the cookie"), ("Main risk", "XSS if in localStorage", "CSRF"),
+          ("Revoke", "Hard before expiry", "Easier with stamps"), ("Domains", "Any client, any domain", "Best on one domain"),
+          ("Best for", "APIs and mobile", "Browser web apps")],
+    rule="Browser app on your own domain? Cookies. APIs, mobile or many clients? JWT.",
+    cta_a="JWT", cta_b="Cookie Auth", cta_sub="Which one guards your SPA? Tell me in the comments.")
+
+SPECS["singleton-vs-scoped-vs-transient"] = spec(
+    section="ASP.NET Core",
+    words=("Singleton", "Scoped", "Transient"), tag="Three lifetimes. One wrong pick leaks state.",
+    agenda=["How long each instance lives", "Registration code for all three", "When to pick which in real projects",
+            "The captive dependency trap", "A side-by-side comparison table"],
+    pills=("SINGLETON", "SCOPED", "TRANSIENT"),
+    a=dict(h1="Singleton", pill="SINGLETON", sub="One instance · for the whole app",
+           code='public class RateLimiter\n{\n    private readonly ConcurrentDictionary\n        <string, int> _hits = new();\n}\n\nbuilder.Services\n    .AddSingleton<RateLimiter>();\n// one object, shared by all requests',
+           how=["Created once, on first use", "Shared by every request and thread", "Disposed when the app shuts down"],
+           use="Caches, config readers, clocks and other shared state.",
+           watch="Must be thread-safe. Never inject a scoped service into it."),
+    b=dict(h1="Scoped", pill="SCOPED", sub="One instance · per HTTP request",
+           code='builder.Services.AddDbContext<AppDb>(\n    o => o.UseSqlServer(conn));\n\nbuilder.Services\n    .AddScoped<IOrderService, OrderService>();\n\n// same AppDb for one request,\n// a fresh one for the next',
+           how=["One instance per request scope", "Shared by everything in that request", "Disposed when the request ends"],
+           use="DbContext, unit of work, the current user for this request.",
+           watch="Background services have no request. Create a scope first."),
+    c=dict(h1="Transient", pill="TRANSIENT", sub="New instance · every time it is asked for",
+           code='public class SlugMaker\n{\n    public string Make(string title)\n        => title.ToLower().Replace(" ", "-");\n}\n\nbuilder.Services\n    .AddTransient<SlugMaker>();\n// a new object on every injection',
+           how=["A new object each time it is resolved", "Two classes in one request get two", "Disposed when the scope ends"],
+           use="Lightweight, stateless services with nothing to share.",
+           watch="Disposable transients pile up until the scope ends."),
+    rows=[("Created", "Once per app", "Once per request", "Every resolve"),
+          ("Shared", "Everywhere", "In one request", "Never"),
+          ("Disposed", "At shutdown", "End of request", "End of scope"),
+          ("Thread-safe", "Must be", "Rarely needed", "Not needed"),
+          ("Safe deps", "Singletons only", "Scoped, singleton", "Any lifetime"),
+          ("Example", "Cache, clock", "DbContext", "Slug helper"),
+          ("Cost", "Lowest", "Low", "Highest")],
+    rule="Default to scoped. A longer lifetime must never hold a shorter one.",
+    cta_a="Singleton, Scoped", cta_b="Transient", cta_sub="Ever hit a captive dependency bug? Tell me in the comments.")
+
+SPECS["dependency-injection-vs-service-locator"] = spec(
+    section="ASP.NET Core",
+    words=("DI", "Service Locator"), tag="Both hand you a service. Only one shows what you need.",
+    agenda=[x.format("How each one gets its dependencies") for x in AGENDA], pills=("DI", "LOCATOR"),
+    a=dict(h1="DI", pill="DI", sub="Dependency Injection · needs in the constructor",
+           code='public class OrderService\n{\n    private readonly IPayment _pay;\n    public OrderService(IPayment pay)\n        => _pay = pay;\n\n    public Task PlaceAsync(Order o)\n        => _pay.ChargeAsync(o.Total);\n}',
+           how=["Dependencies listed in the constructor", "The container creates and passes them", "Easy to pass fakes in unit tests"],
+           use="Almost everything: services, controllers, handlers.",
+           watch="Ten constructor parameters means the class does too much. Split it."),
+    b=dict(h1="Service Locator", pill="LOCATOR", sub="Asks the container itself, at runtime",
+           code='public class OrderService\n{\n    private readonly IServiceProvider _sp;\n    public OrderService(IServiceProvider sp)\n        => _sp = sp;\n\n    public Task PlaceAsync(Order o)\n        => _sp.GetRequiredService<IPayment>()\n              .ChargeAsync(o.Total);\n}',
+           how=["Pulls services from IServiceProvider", "Real dependencies hidden in methods", "Errors appear only when that line runs"],
+           use="Factories, middleware Invoke and code outside DI's reach.",
+           watch="Tests need a whole container just to run one method."),
+    rows=[("Deps", "Visible in constructor", "Hidden in method code"), ("Who acts", "Container pushes in", "Class pulls out"),
+          ("Errors", "At resolve time", "When the line runs"), ("Testing", "Pass fakes in", "Mock the container"),
+          ("Coupling", "Only to interfaces", "Also to the container"), ("Seen as", "Best practice", "Mostly an anti-pattern"),
+          ("Best for", "Application code", "Factories, edge cases")],
+    rule="Inject through the constructor. Use IServiceProvider only in factories.",
+    cta_a="DI", cta_b="Service Locator", cta_sub="Do you allow IServiceProvider in services? Tell me in the comments.")
+
+SPECS["ef-core-vs-dapper"] = spec(
+    section="Entity Framework Core",
+    words=("EF Core", "Dapper"), tag="Full ORM or micro-ORM? Speed is half the story.",
+    agenda=[x.format("What each one does for you") for x in AGENDA], pills=("EF CORE", "DAPPER"),
+    a=dict(h1="EF Core", pill="EF CORE", sub="Full ORM · LINQ, tracking, migrations",
+           code='var orders = await db.Orders\n    .Where(o => o.Status == "Paid")\n    .Include(o => o.Items)\n    .AsNoTracking()\n    .ToListAsync();\n\ndb.Orders.Add(newOrder);\nawait db.SaveChangesAsync();',
+           how=["Writes the SQL from your LINQ", "Tracks changes, saves in one call", "Migrations keep the schema in code"],
+           use="CRUD-heavy apps, rich domains and fast delivery.",
+           watch="Check the generated SQL. N+1 queries and over-fetching hide easily."),
+    b=dict(h1="Dapper", pill="DAPPER", sub="Micro-ORM · your SQL, mapped to objects",
+           code='using var con = new SqlConnection(cs);\n\nvar orders = await con\n    .QueryAsync<Order>(\n        "SELECT * FROM Orders " +\n        "WHERE Status = @Status",\n        new { Status = "Paid" });',
+           how=["You write the SQL yourself", "Maps rows to objects, very fast", "No change tracking, no migrations"],
+           use="Hot read paths, reports and tuned stored procedures.",
+           watch="Always pass parameters. Never build SQL with string interpolation."),
+    rows=[("Type", "Full ORM", "Micro-ORM"), ("SQL", "Generated from LINQ", "Written by you"),
+          ("Tracking", "Built in", "None"), ("Migrations", "Built in", "Use another tool"),
+          ("Speed", "Fast, some overhead", "Close to raw ADO.NET"), ("Learning", "Bigger to master", "Small API"),
+          ("Best for", "Writes, rich domains", "Hot reads, reports")],
+    rule="Start with EF Core. Use Dapper on the hot paths that need it. Many teams run both.",
+    cta_a="EF Core", cta_b="Dapper", cta_sub="Do you mix both in one project? Tell me in the comments.")
+
+
+# ---- three-way topics (A vs B vs C): 6 slides, third item in the #FF4500 accent ----
+ORANGE_PILL = "linear-gradient(180deg,#FF8A5C,#FF4500)"
+
+
+def concept_c(c):
+    h = concept(T("2-concept-a"), c)
+    h = h.replace("linear-gradient(180deg,#A78FFF,#6A45FF);color:#fff;box-shadow:0 12px 26px rgba(106,69,255,0.5)",
+                  ORANGE_PILL + ";color:#fff;box-shadow:0 12px 26px rgba(255,69,0,0.45)", 1)
+    h = h.replace("border:2px solid #8B6CFF", "border:2px solid #FF6A33", 1)
+    h = h.replace("rgba(106,69,255,0.55)", "rgba(255,69,0,0.45)", 1)
+    return h
+
+
+def cover3(h, s):
+    a, b, c = s["words"]
+    px = min(104, min(int(900 / (len(w) * 0.6)) for w in s["words"]))
+    m = re.search(r'(<span style="font:800 172px/1\.0[^"]*">)[^<]*</span>\n(<span style="font:700 68px[^"]*">)vs</span>\n(<span style="font:800 172px/1\.0[^"]*">)[^<]*</span>', h)
+    sp1, vs, sp2 = m.group(1).replace("172px", f"{px}px"), m.group(2).replace("68px", "48px").replace("margin:4px 0 6px 10px", "margin:0 0 2px 8px"), m.group(3).replace("172px", f"{px}px")
+    blk = f"{sp1}{E(a)}</span>\n{vs}vs</span>\n{sp1}{E(b)}</span>\n{vs}vs</span>\n{sp2}{E(c)}</span>"
+    h = h[:m.start()] + blk + h[m.end():]
+    h = re.sub(r'(<p style="margin:34px 0 0 0;[^>]*>)[^<]*(</p>)', lambda m: m.group(1) + E(s["tag"]) + m.group(2), h, count=1)
+    h = seq(h, r"(font:500 32px/1\.2 'Nunito',sans-serif;color:#fff\">)(.*?)(</span>)", s["agenda"])
+    return h
+
+
+def compare3(h, s):
+    h = h.replace("grid-template-columns:200px minmax(0,1fr) minmax(0,1fr)", "grid-template-columns:170px repeat(3,minmax(0,1fr))")
+    pill_re = r'(<span style="display:inline-block;[^"]*letter-spacing:0\.08em;padding:14px 28px;border-radius:999px;">)[^<]*(</span>)'
+    pills = iter(s["pills"][:2])
+    h = re.sub(pill_re, lambda m: m.group(1).replace("font:700 28px", "font:700 24px").replace("padding:14px 28px", "padding:12px 18px") + E(next(pills)) + m.group(2), h)
+    m1 = re.search(r'<div><span style="display:inline-block;background:linear-gradient\(180deg,#A78FFF,#6A45FF\)[^"]*">[^<]*</span></div>', h)
+    third = re.sub(r'">[^<]*</span>', '">' + E(s["pills"][2]) + "</span>", m1.group(0)).replace(
+        "linear-gradient(180deg,#A78FFF,#6A45FF)", ORANGE_PILL).replace("rgba(106,69,255,0.5)", "rgba(255,69,0,0.45)")
+    m2 = re.search(r'<div><span style="display:inline-block;background:linear-gradient\(180deg,#FFFFFF,#DCD3FF\)[^"]*">[^<]*</span></div>', h)
+    h = h[:m2.end()] + third + h[m2.end():]
+    rows = iter(s["rows"])
+
+    def row(m):
+        l, x, y, z = next(rows)
+        cell_c = m.group(3)[len("</div>"):].replace("#8B6CFF", "#FF6A33")
+        return m.group(1) + E(l) + m.group(3) + E(x) + m.group(5) + E(y) + m.group(7) + cell_c + E(z) + "</div>"
+
+    h = re.sub(r"(padding:18px 0\">)(.*?)(</div><div[^>]*#8B6CFF[^>]*\">)(.*?)(</div><div[^>]*#C9BCFF[^>]*\">)(.*?)(</div>)", row, h, flags=re.S)
+    h = h.replace("padding:18px 20px;font:500 28px/1.3 'Nunito'", "padding:16px 16px;font:500 25px/1.25 'Nunito'")
+    h = re.sub(r"(RULE OF THUMB</span>\n<span[^>]*>)[^<]*(</span>)", lambda m: m.group(1) + E(s["rule"]) + m.group(2), h)
+    return h
+
 def build(slug):
     s = SPECS[slug]
     d = f"{ROOT}/build-dotnet/{slug}"
     os.makedirs(d, exist_ok=True)
-    pages = {"1-cover": cover(T("1-cover"), s), "2-concept-a": concept(T("2-concept-a"), s["a"]),
-             "3-concept-b": concept(T("3-concept-b"), s["b"]), "4-compare": compare(T("4-compare"), s),
-             "5-cta": cta(T("5-cta"), s)}
+    if "c" in s:
+        pages = {"1-cover": cover3(T("1-cover"), s), "2-concept-a": concept(T("2-concept-a"), s["a"]),
+                 "3-concept-b": concept(T("3-concept-b"), s["b"]), "3c-concept-c": concept_c(s["c"]),
+                 "4-compare": compare3(T("4-compare"), s), "5-cta": cta(T("5-cta"), s)}
+        for i, n in enumerate(pages, 1):
+            pages[n] = re.sub(r">\d / 5<", f">{i} / 6<", pages[n])
+    else:
+        pages = {"1-cover": cover(T("1-cover"), s), "2-concept-a": concept(T("2-concept-a"), s["a"]),
+                 "3-concept-b": concept(T("3-concept-b"), s["b"]), "4-compare": compare(T("4-compare"), s),
+                 "5-cta": cta(T("5-cta"), s)}
     for n, h in pages.items():
         if s.get("section"):
             h = h.replace("C# FUNDAMENTALS", E(s["section"].upper()))
